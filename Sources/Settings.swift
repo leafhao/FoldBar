@@ -6,6 +6,7 @@ struct SettingsView: View {
     @State private var tab = 0
     @State private var search = ""
     @State private var more = false
+    @State private var request: AccessRequest?
     private var chosen: [Entry] { model.entries.filter { model.selected.contains($0.id) } }
     private func matches(_ item: Entry) -> Bool {
         search.isEmpty || item.name.localizedCaseInsensitiveContains(search) || item.id.localizedCaseInsensitiveContains(search)
@@ -46,6 +47,11 @@ struct SettingsView: View {
             }
         }.padding(.horizontal,22).padding(.bottom,18).padding(.top,6)
             .frame(width:540,height:575)
+            .sheet(item:$request, onDismiss:{ model.refreshAccess() }) { batch in
+                if #available(macOS 27.3, *) {
+                    AccessGuide(model:model, batch:batch)
+                }
+            }
             .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in model.refresh() }
     }
     private var icons: some View {
@@ -99,15 +105,7 @@ struct SettingsView: View {
                     }
                 }.padding(6)
             }.background(.background,in:RoundedRectangle(cornerRadius:12))
-            if !model.authorized { permission }
-            else {
-                HStack {
-                    Text("点菜单栏的向下箭头打开图标栏").foregroundStyle(.secondary)
-                    Spacer()
-                    Button("按箭头左侧分组") { model.importLayout() }.buttonStyle(.link)
-                        .help("临时展开，按完整屏幕的图标位置重新选择应用")
-                }.font(.callout)
-            }
+            permission
         }
     }
     private func group(_ title: String,_ items: [Entry]) -> some View {
@@ -123,6 +121,10 @@ struct SettingsView: View {
                 AppGlyph(entry:item,side:25)
                 Text(item.name).lineLimit(1)
                 Spacer()
+                if picked && model.access.targets.contains(item.id) {
+                    Text(model.access.allowed.contains(item.id) ? "已授权" : "手动")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Image(systemName:picked ? "checkmark.circle.fill" : "circle").font(.system(size:16))
                     .foregroundStyle(picked ? Color.accentColor : .secondary.opacity(0.45))
             }.padding(.horizontal,10).frame(height:35).background(Color.accentColor.opacity(picked ? 0.09 : 0),in:RoundedRectangle(cornerRadius:8))
@@ -130,18 +132,35 @@ struct SettingsView: View {
         }.buttonStyle(.plain).help(item.id).accessibilityValue(picked ? "已选择":"未选择")
     }
     private var permission: some View {
-        HStack(spacing:8) {
-            Image(systemName:"hand.tap").foregroundStyle(.secondary)
-            Text("允许辅助功能后，点图标可直接打开原菜单。").foregroundStyle(.secondary).font(.callout)
-            Spacer()
-            Button("前往授权") {
-                let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true] as CFDictionary
-                _ = AXIsProcessTrustedWithOptions(options)
-                if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-                    NSWorkspace.shared.open(url)
+        let access = model.access
+        let pending = chosen.filter { access.missing.contains($0.id) }.map(\.name)
+        return HStack(spacing:8) {
+            if #available(macOS 27.3, *) {
+                if access.targets.isEmpty {
+                    Text("手动折叠无需授权").foregroundStyle(.secondary)
+                } else {
+                    Label("已授权 \(access.allowed.count)/\(access.targets.count) 个 App",
+                          systemImage:pending.isEmpty ? "checkmark.circle.fill" : "hand.tap")
+                        .foregroundStyle(pending.isEmpty ? Color.green : .secondary)
                 }
+                Spacer()
+                if !pending.isEmpty {
+                    Button("申请授权（\(pending.count)）") {
+                        request = AccessRequest(displayed:access.missing)
+                    }
+                        .help("仅申请以下 App 的控制权限：" + pending.joined(separator:"、"))
+                }
+                Button("系统设置") { MenuAccess.openSettings() }.buttonStyle(.link)
+            } else {
+                Text(access.canReadBar ? "已授权辅助功能" : "授权后可尝试自动打开菜单")
+                Spacer()
+                Button("前往授权") { MenuAccess.openSettings() }
             }
-        }
+            if access.canReadBar {
+                Button("按箭头左侧分组") { model.importLayout() }.buttonStyle(.link)
+                    .help("临时展开，按完整屏幕的图标位置重新选择应用")
+            }
+        }.font(.callout)
     }
     private var preferences: some View {
         Form {
@@ -155,9 +174,12 @@ struct SettingsView: View {
                 }
                 Toggle("登录时启动",isOn:Binding(get:{ model.login },set:{ model.setLogin($0) }))
             }
-            Section("辅助功能") {
-                if model.authorized { Label("已授权直接打开原生菜单",systemImage:"checkmark.circle.fill") }
-                else { permission }
+            Section("菜单栏控制权限") {
+                permission
+                if #available(macOS 27.3, *) {
+                    Text("仅申请所选 App 的控制权限，用于打开菜单和读取状态。可在「隐私与安全 → 系统与 App 保护覆盖」中管理。系统项目和按位置分组需要能访问系统菜单栏。")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
             }
             Section("使用提示") {
                 Text("按住 ⌘ 将向下箭头拖到常用位置。右键点击箭头或在图标栏展开时按 ⌘, 打开设置。按住 ⌥ 右键点击可暂停折叠或退出。")

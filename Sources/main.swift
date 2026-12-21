@@ -49,7 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             .withSymbolConfiguration(.init(pointSize:13,weight:.bold))
         status.button?.toolTip = "FoldBar · " + model.status + "\n点按展开或收起，右键打开设置"
     }
-    @objc func mouseEntered(with event: NSEvent) {
+    @objc(mouseEntered:) func mouseEntered(with event: NSEvent) {
         guard model.hover, model.requested, !shelf.visible else { return }
         hoverTask?.cancel()
         let task = DispatchWorkItem { [weak self] in
@@ -59,7 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         hoverTask = task
         DispatchQueue.main.asyncAfter(deadline:.now()+0.38,execute:task)
     }
-    @objc func mouseExited(with event: NSEvent) { hoverTask?.cancel() }
+    @objc(mouseExited:) func mouseExited(with event: NSEvent) { hoverTask?.cancel() }
     @objc private func clicked() {
         hoverTask?.cancel()
         let e = NSApp.currentEvent
@@ -109,14 +109,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
             window.isReleasedWhenClosed = false
+            window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             window.contentView = NSHostingView(rootView:view)
             window.delegate = self
             window.center()
             settings = window
         }
-        NSApp.activate()
-        settings?.deminiaturize(nil)
-        settings?.makeKeyAndOrderFront(nil)
+        guard let window = settings else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        // MenuBarAgent can finish the status-item click with the previous
+        // app still active. Raise this window once, at its normal level.
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
     }
     private func showHint(_ message:String) {
         hint?.orderOut(nil)

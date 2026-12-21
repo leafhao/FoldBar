@@ -1,19 +1,22 @@
 import AppKit
 import ServiceManagement
+import OSLog
 
 final class Controller: ObservableObject {
     private let prefs = UserDefaults.standard
     private let own = Bundle.main.bundleIdentifier!
     private let lease = Lease<Any>(release: HBNativeVisibilityInvalidate)
     private let capture = CaptureActivityMonitor()
+    private let recovery = CaptureRecovery()
+    private let log = Logger(subsystem: "com.longfeihao.FoldBar", category: "Visibility")
     private let reader = DispatchQueue(label: "FoldBar.MenuBar", qos: .userInitiated)
     private var rehide: Timer?
     private var change: DispatchWorkItem?
     private var observedApps: NSKeyValueObservation?
     private var generation = 0
-    private var baseline = Set<Int>()
+    private var pendingPress: PressTicket?
+    private var onRevealReady: (() -> Void)?
     @Published private(set) var revealing: String?
-    private var expiry: TimeInterval = 0
     var onHint: ((String) -> Void)?
     private var running: Set<String> { Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)) }
     @Published var entries: [Entry] = []
@@ -22,7 +25,7 @@ final class Controller: ObservableObject {
     @Published private(set) var folded = false
     @Published private(set) var requested = false
     @Published private(set) var paused = false
-    @Published var authorized = AXIsProcessTrusted()
+    @Published private(set) var access = MenuAccess()
     @Published var warning: String?
     @Published var info: String?
     @Published var hotkeyReady = false
@@ -39,8 +42,8 @@ final class Controller: ObservableObject {
     var firstRun: Bool { !prefs.bool(forKey:"configured") }
     var status: String {
         if warning != nil { return "已展开" }
-        if revealing != nil { return "临时显示中" }
         if paused { return "音视频使用中，暂停折叠" }
+        if revealing != nil { return "临时显示中" }
         if folded { return "已折叠" }
         if requested { return lease.target == nil ? "等待应用启动" : "正在折叠" }
         return "已展开"
@@ -86,13 +89,14 @@ final class Controller: ObservableObject {
     }
     private func catalog() { entries = Entry.catalog(known:known,selected:selected) }
     func refresh(group: Bool = false) {
-        authorized = AXIsProcessTrusted()
+        refreshAccess()
         login = SMAppService.mainApp.status == .enabled
         catalog()
-        guard authorized, !requested else { return }
+        guard access.canReadBar, !requested else { return }
         let version = generation
+        let remembered = selected
         reader.async { [weak self] in
-            let data = MenuReader.snapshot()
+            let data = MenuReader.snapshot(remembering:remembered)
             DispatchQueue.main.async { [weak self] in
                 guard let self, !self.requested, self.generation == version else { return }
                 self.known.formUnion(data.bundles.subtracting([self.own]).subtracting(Policy.protected))
@@ -110,6 +114,22 @@ final class Controller: ObservableObject {
             }
         }
     }
+    func refreshAccess() {
+        let updated = MenuAccess.inspect(selected)
+        if access != updated { access = updated }
+    }
+    @available(macOS 27.3, *)
+    func requestAccess(_ displayed: Set<String>) {
+        refreshAccess()
+        guard let options = access.requestOptions(for:displayed) else { return }
+        _ = AXIsProcessTrustedWithOptions(options)
+    }
+    @available(macOS 27.3, *)
+    func retryAccess(_ id: String) {
+        refreshAccess()
+        guard access.missing.contains(id) else { return }
+        reader.async { MenuAccess.askForMenuAccess(id) }
+    }
     func importLayout() {
         expand()
         info = "正在读取菜单栏…"
@@ -124,29 +144,55 @@ final class Controller: ObservableObject {
     }
     func select(_ id: String) { setSelection(selected.symmetricDifference([id])) }
     func setSelection(_ list: Set<String>) {
-        if revealing != nil {
+        if revealing != nil || pendingPress != nil {
             generation += 1
             revealing = nil
-            rehide?.invalidate()
+            cancelPress()
         }
+        let added = !list.isSubset(of:selected)
         info = nil
         selected = list.subtracting(Policy.protected).subtracting([own])
+        access = MenuAccess.inspect(selected)
         prefs.set(selected.sorted(),forKey:"selection")
         if selected.isEmpty { expand() }
-        else if requested { apply() }
+        else if requested {
+            generation += 1
+            if added { prepareAndApply() } else { apply() }
+        }
     }
     func collapse() {
         guard !selected.isEmpty else { return }
+        let starting = !requested
         generation += 1
-        rehide?.invalidate()
+        cancelPress()
         revealing = nil
         warning = nil
         requested = true
         prefs.set(true,forKey:"restore")
         prefs.set(true,forKey:"configured")
-        apply()
+        if starting { prepareAndApply() } else { apply() }
+    }
+    private func prepareAndApply() {
+        guard AXIsProcessTrusted() else { apply(); return }
+        let version = generation
+        let ids = selected
+        // Bound the preflight so a hung third-party app cannot block folding.
+        let start = DispatchWorkItem { [weak self] in
+            guard let self, self.generation == version, self.requested else { return }
+            self.apply()
+        }
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.45,execute:start)
+        reader.async {
+            MenuReader.prepare(ids)
+            DispatchQueue.main.async {
+                guard self.generation == version, self.requested else { return }
+                start.cancel()
+                self.apply()
+            }
+        }
     }
     func expand() {
+        recovery.stop()
         generation += 1
         requested = false
         lease.reset()
@@ -155,58 +201,104 @@ final class Controller: ObservableObject {
         revealing = nil
         prefs.set(false,forKey:"restore")
         onUpdate?()
-        rehide?.invalidate()
+        cancelPress()
     }
-    func reveal(_ entry: Entry, context: Bool = false) {
+    private func cancelPress() {
+        rehide?.invalidate()
+        rehide = nil
+        onRevealReady = nil
+        pendingPress?.cancel()
+        pendingPress = nil
+    }
+    func reveal(_ entry: Entry, context: Bool, screen: CGRect, manual: Bool = false) {
         let id = entry.id
         guard requested, selected.contains(id) else { return }
         generation += 1
-        let ticket = generation
-        rehide?.invalidate()
-        baseline = Set(Self.popups())
+        cancelPress()
+        let ticket = PressTicket()
+        pendingPress = ticket
+        // Always put the real status item back before dispatching an action.
+        // An AX acknowledgement by itself does not make a hidden item visible.
         revealing = id
-        apply()
-        if AXIsProcessTrusted() {
-            attemptPress(id,context:context,ticket:ticket,remaining:6)
-        } else {
-            manualHint(entry.name)
+        onRevealReady = { [weak self] in
+            guard let self, ticket.valid, self.revealing == id else { return }
+            self.interact(entry,context:context,screen:screen,ticket:ticket,
+                          manual:manual || !MenuAccess.allows(id))
         }
+        apply()
     }
-    private func manualHint(_ name: String) {
-        let suffix = AXIsProcessTrusted() ? "，此项暂时无法自动打开" : "，授权辅助功能后可直接打开菜单"
-        onHint?("请在顶部点按 " + name + suffix)
-        waitForMenu(seconds:10)
+    private func didApplyVisibility() {
+        let ready = onRevealReady
+        onRevealReady = nil
+        onUpdate?()
+        ready?()
     }
-    private func attemptPress(_ id: String, context: Bool, ticket: Int, remaining: Int) {
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.16) {
-            guard self.generation == ticket, self.revealing == id else { return }
-            self.reader.async {
-                let ok = MenuReader.press(id,context:context)
-                DispatchQueue.main.async {
-                    guard self.generation == ticket, self.revealing == id else { return }
-                    if ok { self.waitForMenu(seconds:2.5) }
-                    else if remaining > 0 { self.attemptPress(id,context:context,ticket:ticket,remaining:remaining-1) }
-                    else { self.manualHint(self.entries.first { $0.id == id }?.name ?? "图标") }
+    private func interact(_ entry: Entry, context: Bool, screen: CGRect, ticket: PressTicket, manual: Bool) {
+        let baseline = PopupTracker.snapshot()
+        func wait(_ manual: Bool) {
+            guard ticket.valid else { return }
+            if manual {
+                let verb = context ? "右键点击" : "点按"
+                let suffix = MenuAccess.allows(entry.id) ? "" : "，也可在设置中查看授权"
+                self.onHint?("请在顶部" + verb + " " + entry.name + suffix)
+            }
+            self.waitForMenu(entry.id,before:baseline,manual:manual)
+        }
+        func attempt(_ remaining: Int) {
+            DispatchQueue.main.asyncAfter(deadline:.now() + (remaining == 8 ? 0.18 : 0.10)) {
+                guard ticket.valid else { return }
+                self.reader.async {
+                    let result = MenuReader.pressVisible(entry.id,context:context,screen:screen,ticket:ticket)
+                    DispatchQueue.main.async {
+                        guard ticket.valid else { return }
+                        if result != .missing { wait(false) }
+                        else if remaining > 0 { attempt(remaining-1) }
+                        else { wait(true) }
+                    }
                 }
             }
         }
+        if manual { wait(true) } else { attempt(8) }
     }
-    private func waitForMenu(seconds: TimeInterval) {
-        expiry = ProcessInfo.processInfo.systemUptime + seconds
-        rehide = Timer.scheduledTimer(withTimeInterval:0.45,repeats:true) { [weak self] timer in
-            guard let self, self.revealing != nil else { timer.invalidate(); return }
-            let now = ProcessInfo.processInfo.systemUptime
-            if !self.baseline.isSuperset(of:Self.popups()) { self.expiry = now + 0.6 }
-            if now >= self.expiry && NSEvent.pressedMouseButtons == 0 { self.collapse() }
+    private func waitForMenu(_ id: String, before: [PopupWindow], manual: Bool) {
+        var session = PopupSession(before:before,now:ProcessInfo.processInfo.systemUptime,manual:manual)
+        let timer = Timer(timeInterval:0.2,repeats:true) { [weak self] timer in
+            guard let self, self.revealing == id else { timer.invalidate(); return }
+            if session.shouldHide(PopupTracker.snapshot(),owners:PopupTracker.owners(id),
+                                  displays:PopupTracker.displays,now:ProcessInfo.processInfo.systemUptime,
+                                  pressed:NSEvent.pressedMouseButtons != 0) {
+                self.collapse()
+            }
         }
+        rehide = timer
+        RunLoop.main.add(timer,forMode:.common)
     }
     private func apply() {
         guard requested else { return }
-        paused = capture.isActive
+        let active = capture.isActive
+        if active != paused {
+            paused = active
+            if active { log.notice("Capture active, pausing folding") }
+            else { log.notice("Capture ended, restoring selection") }
+        }
+        if active {
+            recovery.start(isActive: { [capture] in capture.isActive }) { [weak self] in
+                guard let self, self.requested, self.paused else { return }
+                self.log.notice("Recovered after capture state recheck")
+                self.apply()
+            }
+        } else {
+            recovery.stop()
+        }
         guard let plan = Policy.makePlan(selection:selected.subtracting(revealing.map { [$0] } ?? []),running:running,own:own,capturing:paused) else {
             lease.reset()
             folded = false
-            onUpdate?()
+            didApplyVisibility()
+            return
+        }
+        if lease.target == plan {
+            // If still pending, the original completion will pick up the newest ticket.
+            if lease.isApplied, onRevealReady != nil { didApplyVisibility() }
             return
         }
         lease.request(plan,start:{ callback in
@@ -215,7 +307,7 @@ final class Controller: ObservableObject {
             guard let self else { return }
             if let error { self.fail("系统未允许折叠，已恢复显示。\(error)"); return }
             self.folded = true
-            self.onUpdate?()
+            self.didApplyVisibility()
         }
         onUpdate?()
     }
@@ -224,23 +316,11 @@ final class Controller: ObservableObject {
         expand()
         showSettings?()
     }
-    private static func popups() -> [Int] {
-        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements], kCGNullWindowID) as? [[String:Any]] ?? []
-        let edges = NSScreen.screens.compactMap { screen in
-            (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32).map(CGDisplayBounds)
-        }
-        return windows.compactMap { row in
-            guard let layer = row[kCGWindowLayer as String] as? Int, layer >= 0,
-                  let pid = row[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(),
-                  let bounds = row[kCGWindowBounds as String] as? NSDictionary,
-                  let f = CGRect(dictionaryRepresentation:bounds), f.height > 38,
-                  edges.contains(where:{ $0.intersects(f) && abs(f.minY - $0.minY) < 52 && f.width < $0.width * 0.65 }) else { return nil }
-            return row[kCGWindowNumber as String] as? Int
-        }
-    }
     func stop() {
+        recovery.stop()
+        requested = false
         generation += 1
-        rehide?.invalidate()
+        cancelPress()
         observedApps?.invalidate()
         change?.cancel()
         lease.reset()
