@@ -97,14 +97,13 @@ final class CaptureActivityMonitor: CaptureActivityMonitoring {
         Self.live[id] = nil
     }
 
-    var isActive: Bool {
-        if #available(macOS 14.2, *) {
-            if processes.contains(where: { Self.audioFlag(kAudioProcessPropertyIsRunningInput, of: $0) }) {
-                return true
-            }
-        }
-        return cameras.contains { Self.cameraIsRunning($0) }
+    // FoldBar shows device use independently of menu bar visibility.
+    var microphoneActive: Bool {
+        guard #available(macOS 14.2, *) else { return false }
+        return processes.contains { Self.audioFlag(kAudioProcessPropertyIsRunningInput, of: $0) }
     }
+    var cameraActive: Bool { cameras.contains { Self.cameraIsRunning($0) } }
+    var isActive: Bool { microphoneActive || cameraActive }
 
     // Processes and cameras come and go, so any change re-registers on the
     // current set before reporting.

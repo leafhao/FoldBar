@@ -14,8 +14,7 @@ enum Policy {
             !$0.isEmpty && !$0.hasPrefix("system.") && installed($0)
         }
     }
-    static func makePlan(selection: Set<String>, running: Set<String>, own: String, capturing: Bool) -> Plan? {
-        guard !capturing else { return nil }
+    static func makePlan(selection: Set<String>, running: Set<String>, own: String) -> Plan? {
         let apps = selection.intersection(running).subtracting(protected).subtracting([own])
         let system = Set(systemItems.keys.filter { selection.contains("system.\($0)") })
         guard !apps.isEmpty || !system.isEmpty else { return nil }
@@ -70,27 +69,49 @@ final class Lease<Handle> {
     }
 }
 
-// The end of a short input session may not deliver a matching property
-// notification. Recheck only during a capture pause, never on a fixed timeout.
-final class CaptureRecovery {
+struct DeviceActivity: Equatable {
+    var microphone = false
+    var camera = false
+    var active: Bool { microphone || camera }
+    var label: String {
+        switch (microphone,camera) {
+        case (true,true): return "麦克风和摄像头使用中"
+        case (true,false): return "麦克风使用中"
+        case (false,true): return "摄像头使用中"
+        default: return ""
+        }
+    }
+}
+
+// Watch for missed stop notifications only while a device is active.
+// This observer never creates, resets or resumes a menu bar restriction.
+final class ActivityIndicator {
     private var timer: Timer?
     private let interval: TimeInterval
-    init(interval: TimeInterval = 1) { self.interval = interval }
+    private let read: () -> DeviceActivity
+    private(set) var current = DeviceActivity()
+    var changed: ((DeviceActivity) -> Void)?
     var monitoring: Bool { timer != nil }
 
-    func start(isActive: @escaping () -> Bool, resume: @escaping () -> Void) {
-        guard timer == nil else { return }
-        let check = Timer(timeInterval: interval, repeats: true) { [weak self] tick in
-            guard let self, self.timer === tick else { tick.invalidate(); return }
-            guard !isActive() else { return }
-            self.stop()
-            resume()
-        }
-        check.tolerance = interval * 0.1
-        timer = check
-        RunLoop.main.add(check, forMode: .common)
+    init(interval: TimeInterval = 1, read: @escaping () -> DeviceActivity) {
+        self.interval = interval
+        self.read = read
     }
-
+    func refresh() {
+        let next = read()
+        if !next.active { stop() }
+        else if timer == nil {
+            let check = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+                self?.refresh()
+            }
+            check.tolerance = interval * 0.1
+            timer = check
+            RunLoop.main.add(check, forMode: .common)
+        }
+        guard current != next else { return }
+        current = next
+        changed?(next)
+    }
     func stop() {
         timer?.invalidate()
         timer = nil

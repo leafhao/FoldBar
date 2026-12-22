@@ -183,7 +183,7 @@ struct SettingsView: View {
             }
             Section("使用提示") {
                 Text("按住 ⌘ 将向下箭头拖到常用位置。右键点击箭头或在图标栏展开时按 ⌘, 打开设置。按住 ⌥ 右键点击可暂停折叠或退出。")
-                Text("macOS 27 按应用折叠，同一应用的图标会一起收起。折叠时专注模式、实时活动等可能消失，打开通知中心前可暂停折叠。使用摄像头或麦克风时自动暂停。")
+                Text("macOS 27 按应用折叠，同一应用的图标会一起收起。折叠时专注模式、实时活动等可能消失，打开通知中心前可暂停折叠。麦克风或摄像头使用时保持折叠，箭头旁显示设备图标。系统可能隐藏正在使用设备的 App 名称。")
             }.foregroundStyle(.secondary).font(.callout)
         }.formStyle(.grouped).scrollContentBackground(.hidden)
     }

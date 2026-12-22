@@ -2,12 +2,11 @@ import CoreGraphics
 import Foundation
 
 let running: Set<String> = ["self","music","chat","com.apple.MenuBarAgent"]
-func plan(_ list: Set<String>, _ capture: Bool = false) -> Plan? {
-    Policy.makePlan(selection:list,running:running,own:"self",capturing:capture)
+func plan(_ list: Set<String>) -> Plan? {
+    Policy.makePlan(selection:list,running:running,own:"self")
 }
 precondition(plan([]) == nil)
 precondition(plan(["self","missing","com.apple.MenuBarAgent","system.2","system.8"]) == nil)
-precondition(plan(["music","system.6"],true) == nil)
 let a = plan(["music","chat","system.6"])!
 let b = plan(["music","system.6"])!
 precondition(a.applications.contains("self") && !a.applications.contains("chat"))
@@ -36,36 +35,43 @@ callbacks[4](13,nil); callbacks[3](14,nil)
 precondition(dropped.last == 14 && lease.target == a && lease.isApplied)
 request(b); callbacks[5](nil,NSError(domain:"test",code:2))
 precondition(!lease.isApplied && lease.target == nil && results.last! == "test 2" && dropped.last == 13)
-print("PASS: protected items, capture pause, selective reveal, replacement, cancellation, stale callbacks and recovery")
+print("PASS: protected items, selective reveal, replacement, cancellation, stale callbacks and recovery")
 
-// Simulate a lost "input stopped" callback. A running mic must never be
-// hidden by a timeout, and explicit pause must cancel recovery.
-let recovery = CaptureRecovery(interval: 0.02)
-var recording = true
-var reads = 0
-var resumes = 0
-func arm() {
-    recovery.start(isActive: { reads += 1; return recording }, resume: { resumes += 1 })
-}
+// Starting a meeting must leave the current visibility lease untouched.
+let idle = DeviceActivity()
+let mic = DeviceActivity(microphone:true)
+let camera = DeviceActivity(camera:true)
+let both = DeviceActivity(microphone:true,camera:true)
+var devices = mic
+var updates: [DeviceActivity] = []
+let indicator = ActivityIndicator(interval:0.02) { devices }
+indicator.changed = { updates.append($0) }
 func runLoop(_ seconds: TimeInterval) {
     RunLoop.main.run(until: Date().addingTimeInterval(seconds))
 }
-arm()
-arm()
-runLoop(0.14)
-precondition(reads > 0 && recovery.monitoring && resumes == 0)
-recording = false
-runLoop(0.14)
-precondition(!recovery.monitoring && resumes == 1)
-let after = reads
-arm()
-recovery.stop()
-runLoop(0.08)
-precondition(resumes == 1 && reads == after)
-arm()
-runLoop(0.12)
-precondition(!recovery.monitoring && resumes == 2)
-print("PASS: capture stop without a notification, no early resume, manual cancellation, rearming")
+request(a)
+callbacks.last!(15,nil)
+indicator.refresh()
+precondition(indicator.monitoring && indicator.current.label == "麦克风使用中")
+indicator.refresh()
+devices = both
+indicator.refresh()
+precondition(indicator.current.label == "麦克风和摄像头使用中")
+devices = camera
+runLoop(0.10)
+precondition(indicator.current.label == "摄像头使用中" && indicator.monitoring)
+precondition(lease.isApplied && lease.target == a && !dropped.contains(15))
+// Explicit pause stays paused even if a stop notification is lost.
+lease.reset()
+devices = idle
+runLoop(0.10)
+precondition(!indicator.monitoring && indicator.current.label.isEmpty && lease.target == nil)
+precondition(updates == [mic,both,camera,idle])
+devices = mic
+indicator.refresh()
+indicator.stop()
+precondition(!indicator.monitoring && updates.last == mic)
+print("PASS: uninterrupted folding, separate device indicators, missed stop and manual pause")
 
 let displays = [CGRect(x:0,y:0,width:1512,height:982),CGRect(x:1512,y:-46,width:1920,height:1080)]
 func window(_ number: Int,_ pid: Int32,_ layer: Int = 101,_ x: CGFloat = 915,_ y: CGFloat = 34) -> PopupWindow {

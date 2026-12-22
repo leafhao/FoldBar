@@ -1,14 +1,14 @@
 import AppKit
 import ServiceManagement
-import OSLog
 
 final class Controller: ObservableObject {
     private let prefs = UserDefaults.standard
     private let own = Bundle.main.bundleIdentifier!
     private let lease = Lease<Any>(release: HBNativeVisibilityInvalidate)
     private let capture = CaptureActivityMonitor()
-    private let recovery = CaptureRecovery()
-    private let log = Logger(subsystem: "com.longfeihao.FoldBar", category: "Visibility")
+    private lazy var indicator = ActivityIndicator { [capture] in
+        DeviceActivity(microphone:capture.microphoneActive, camera:capture.cameraActive)
+    }
     private let reader = DispatchQueue(label: "FoldBar.MenuBar", qos: .userInitiated)
     private var rehide: Timer?
     private var change: DispatchWorkItem?
@@ -24,7 +24,7 @@ final class Controller: ObservableObject {
     @Published private(set) var known: Set<String>
     @Published private(set) var folded = false
     @Published private(set) var requested = false
-    @Published private(set) var paused = false
+    @Published private(set) var activity = DeviceActivity()
     @Published private(set) var access = MenuAccess()
     @Published var warning: String?
     @Published var info: String?
@@ -41,8 +41,10 @@ final class Controller: ObservableObject {
     }
     var firstRun: Bool { !prefs.bool(forKey:"configured") }
     var status: String {
+        activity.active ? foldingStatus + " · " + activity.label : foldingStatus
+    }
+    private var foldingStatus: String {
         if warning != nil { return "已展开" }
-        if paused { return "音视频使用中，暂停折叠" }
         if revealing != nil { return "临时显示中" }
         if folded { return "已折叠" }
         if requested { return lease.target == nil ? "等待应用启动" : "正在折叠" }
@@ -56,7 +58,12 @@ final class Controller: ObservableObject {
         large = prefs.bool(forKey:"large")
     }
     func start() {
-        capture.onChange = { [weak self] in self?.apply() }
+        indicator.changed = { [weak self] state in
+            self?.activity = state
+            self?.onUpdate?()
+        }
+        capture.onChange = { [weak self] in self?.indicator.refresh() }
+        indicator.refresh()
         let center = NSWorkspace.shared.notificationCenter
         // Launch notifications can miss LSUIElement agents. Observe the whole list.
         observedApps = NSWorkspace.shared.observe(\.runningApplications, options:[.new]) { [weak self] _, _ in
@@ -72,6 +79,7 @@ final class Controller: ObservableObject {
     @objc private func workspaceChanged(_ note: Notification) {
         if note.name == NSWorkspace.didWakeNotification || note.name == NSWorkspace.sessionDidBecomeActiveNotification ||
             (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == "com.apple.MenuBarAgent" {
+            indicator.refresh()
             lease.reset()
             folded = false
         }
@@ -192,12 +200,10 @@ final class Controller: ObservableObject {
         }
     }
     func expand() {
-        recovery.stop()
         generation += 1
         requested = false
         lease.reset()
         folded = false
-        paused = false
         revealing = nil
         prefs.set(false,forKey:"restore")
         onUpdate?()
@@ -275,22 +281,7 @@ final class Controller: ObservableObject {
     }
     private func apply() {
         guard requested else { return }
-        let active = capture.isActive
-        if active != paused {
-            paused = active
-            if active { log.notice("Capture active, pausing folding") }
-            else { log.notice("Capture ended, restoring selection") }
-        }
-        if active {
-            recovery.start(isActive: { [capture] in capture.isActive }) { [weak self] in
-                guard let self, self.requested, self.paused else { return }
-                self.log.notice("Recovered after capture state recheck")
-                self.apply()
-            }
-        } else {
-            recovery.stop()
-        }
-        guard let plan = Policy.makePlan(selection:selected.subtracting(revealing.map { [$0] } ?? []),running:running,own:own,capturing:paused) else {
+        guard let plan = Policy.makePlan(selection:selected.subtracting(revealing.map { [$0] } ?? []),running:running,own:own) else {
             lease.reset()
             folded = false
             didApplyVisibility()
@@ -317,7 +308,8 @@ final class Controller: ObservableObject {
         showSettings?()
     }
     func stop() {
-        recovery.stop()
+        capture.onChange = nil
+        indicator.stop()
         requested = false
         generation += 1
         cancelPress()

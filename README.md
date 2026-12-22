@@ -10,7 +10,7 @@
   <img src="docs/FoldBar.png" width="264" alt="FoldBar 下拉栏实机截图，四个应用图标横向排列">
 </p>
 
-<p align="center">v1.1.4 · macOS 27 · SwiftUI + AppKit · 中文界面</p>
+<p align="center">v1.1.5 · macOS 27 · SwiftUI + AppKit · 中文界面</p>
 
 FoldBar 常驻在 Mac 菜单栏。点击向下箭头，选中的应用会出现在箭头下方的浮动栏里。再点一次箭头就能收起。下拉栏每行最多放 12 个图标，空间不足时自动换行。
 
@@ -85,7 +85,7 @@ open -R .build/FoldBar.app
 | 识别实际菜单栏项目、按位置导入、尝试直接打开菜单 | 读取布局需要访问系统菜单栏。直接操作第三方菜单栏按钮需要对应 App 的控制权限 |
 | 状态角标 | 通过 IOKit、CoreWLAN 和 CoreAudio 读取本机电量、Wi-Fi 开关和输出音量。读取第三方按钮文字需要对应 App 的控制权限，完整提示文本不会显示或保存 |
 | 等待原生菜单关闭 | 比较窗口编号、所属进程、层级、位置和大小，不采集窗口画面 |
-| 使用摄像头或麦克风时暂停折叠 | 通过 CoreAudio 和 CoreMediaIO 读取设备活动状态，不采集音视频 |
+| 显示麦克风和摄像头使用状态 | 通过 CoreAudio 和 CoreMediaIO 读取设备活动状态，不采集音视频 |
 | 登录启动 | 默认关闭，开启后由 macOS 管理登录项 |
 
 ### macOS 27.3 的按应用授权
@@ -106,7 +106,7 @@ open -R .build/FoldBar.app
 - **菜单仍由原应用绘制和定位。** 左右键是否有不同效果取决于应用本身。FoldBar 会根据目标应用及其辅助进程的窗口变化判断菜单是否关闭。检测到菜单关闭后自动收回图标。若未检测到菜单，自动点击后预留约 6 秒，手动操作预留约 10 秒。自绘面板可能无法识别。
 - **系统项目有额外限制。** 可选电池、蓝牙、显示器、输入法、声音、Wi-Fi 和屏幕镜像。仅对系统原本已显示的项目生效。时钟和控制中心保留。
 - **系统可能额外隐藏图标。** 折叠期间，专注模式、正在播放、实时活动、部分辅助进程或从其他目录运行的应用可能消失。点击时钟打开通知中心也可能受限。需要时暂停折叠即可。详见 [Hidden Bar 的系统限制记录](https://github.com/consolelabs/hidden/blob/953039c6adad57511e92c75c08844f406993a96f/docs/macos27-known-limits.md)。
-- **音视频活动优先。** 检测到摄像头或麦克风在使用时会自动暂停折叠，活动结束后按原设置恢复。自动暂停期间每秒复查一次设备状态，防止遗漏停止通知。手动暂停后不会自动恢复。该机制不检测屏幕共享。
+- **开会时保持折叠。** 箭头旁的橙色麦克风和绿色摄像头分别表示对应设备正在使用，两种图标可同时显示。设备使用期间每秒复查一次，停止后移除相应提示。悬停或打开设置可查看文字状态。系统原生折叠可能隐藏标明使用者名称的菜单栏提示，FoldBar 仅显示设备类型。需要查看系统原始提示时，可按住 ⌥ 右键点击箭头并暂停折叠。该机制不检测屏幕共享。
 
 ## 常见问题
 
@@ -119,7 +119,7 @@ open -R .build/FoldBar.app
 | 点击后没有反应或想手动操作 | 按住 ⌥ 再点下拉栏图标，然后直接操作顶部图标。应用重启后，也可以暂停并重新启用折叠来刷新按钮 |
 | 重新构建后无法直接打开菜单 | 检查系统隐私设置中获准的应用是否为当前安装版本，并重新确认授权 |
 | 权限提醒出现时箭头被挤进 « | 自动暂停期间，系统恢复原图标，刘海右侧空间可能不足。按 ⌃⌥B 仍可打开下拉栏。把箭头拖到靠右的位置有助于保持入口可见，系统的 « 仍可能出现 |
-| 出现“音视频使用中，暂停折叠” | 检查会议、录音或相机应用是否在使用设备，结束使用后 FoldBar 会自动恢复 |
+| 会议中静音后仍有麦克风图标 | FoldBar 显示设备是否仍被应用使用。会议软件静音时也可能保持麦克风输入，释放设备后图标会消失 |
 | 系统升级后出现“系统未允许折叠” | 记录 macOS 完整版本、构建号和提示中的错误码。请求失败或超时时，FoldBar 会释放限制并恢复显示 |
 
 要停用 FoldBar，可先在设置中关闭登录启动，再退出应用。要卸载，将“应用程序”中的 FoldBar 移到废纸篓即可。本地偏好设置会保留，方便以后重新安装。
@@ -139,6 +139,7 @@ open -R .build/FoldBar.app
 | [Sources/AccessGuide.swift](Sources/AccessGuide.swift) | 授权进度、系统设置跳转和单项重试 |
 | [Sources/MenuAccess.swift](Sources/MenuAccess.swift) | 检查单个 App 的控制权限，汇总尚未授权的目标并生成批量申请 |
 | [Sources/PopupTracker.swift](Sources/PopupTracker.swift) | 识别目标进程和辅助进程，读取多屏窗口信息 |
+| [Sources/DeviceSymbols.swift](Sources/DeviceSymbols.swift) | 在箭头旁显示设备使用状态 |
 | [Sources/LiveStatus.swift](Sources/LiveStatus.swift) | 读取本机电量、声音、Wi-Fi 开关和第三方按钮状态 |
 | [Vendor/HiddenBar](Vendor/HiddenBar) | 系统菜单栏接口桥接、摄像头与麦克风活动监测 |
 | [Scripts/Icon.swift](Scripts/Icon.swift) · [build.sh](build.sh) | 绘制应用图标、打包、签名与校验 |
@@ -155,7 +156,7 @@ swiftc Sources/Policy.swift Sources/MenuAccess.swift Tests/AccessTests.swift -o 
 .build/access-tests
 ```
 
-[测试用例](Tests/main.swift)覆盖受保护项目、音视频活动暂停与恢复、临时显示单项、多屏菜单跟踪、无关窗口过滤、状态文字解析、异步替换、取消、过期回调和失败恢复。[授权测试](Tests/AccessTests.swift)覆盖部分授权、权限撤销、空名单、目标范围和系统设置自动跳转条件。测试只构造申请参数，不申请权限。菜单栏交互还需在真实图形会话中验证。
+[测试用例](Tests/main.swift)覆盖受保护项目、会议期间持续折叠、麦克风与摄像头提示及停止通知遗漏、临时显示单项、多屏菜单跟踪、无关窗口过滤、状态文字解析、异步替换、取消、过期回调和失败恢复。[授权测试](Tests/AccessTests.swift)覆盖部分授权、权限撤销、空名单、目标范围和系统设置自动跳转条件。测试只构造申请参数，不申请权限。菜单栏交互还需在真实图形会话中验证。
 
 ### 手动回归检查
 
@@ -166,10 +167,11 @@ swiftc Sources/Policy.swift Sources/MenuAccess.swift Tests/AccessTests.swift -o 
 - 点击下拉栏中的一项，确认目标临时回到顶部，其余项目保持收起。分别验证已授权和未授权、仅剩一项、快速切换项目等场景。
 - 选用左右键行为不同的应用，分别验证左键、右键和 ⌥ 手动模式。临时显示时打开菜单，确认菜单关闭后图标自动收回。
 - 展开下拉栏，调整支持音量控制的设备音量，确认声音角标随之变化。检查无可读状态的应用仍可点击。
+- 使用麦克风、摄像头或同时使用两者，确认相应图标出现且应用保持折叠。手动暂停折叠后，设备状态改变不应再次启用折叠。
 - 暂停折叠或退出应用，确认原菜单栏恢复。重新启动，确认分组仍然保留。
 
 ## 参考项目与第三方许可
 
 下拉栏的交互参考了 [Ice](https://github.com/jordanbaird/Ice) 的 Ice Bar 和 [Ice 2](https://github.com/teddychan/ice-2-macos)。FoldBar 的界面、分组、菜单项查找和状态管理独立实现。
 
-[Hidden Bar](https://github.com/consolelabs/hidden/tree/953039c6adad57511e92c75c08844f406993a96f/hidden/Features/StatusBar/Engine/Native) 提供了 `HBNativeVisibilityShim.h`、`HBNativeVisibilityShim.m` 和 `CaptureActivityMonitor.swift`，固定在提交 `953039c`。这些文件遵循 [MIT 许可](Vendor/HiddenBar/LICENSE)，构建时会将许可文本复制到应用资源目录。
+[Hidden Bar](https://github.com/consolelabs/hidden/tree/953039c6adad57511e92c75c08844f406993a96f/hidden/Features/StatusBar/Engine/Native) 提供了 `HBNativeVisibilityShim.h`、`HBNativeVisibilityShim.m` 和 `CaptureActivityMonitor.swift`，基于提交 `953039c`。FoldBar 为设备监测代码增加了独立的麦克风和摄像头状态。这些文件遵循 [MIT 许可](Vendor/HiddenBar/LICENSE)，构建时会将许可文本复制到应用资源目录。

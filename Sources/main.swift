@@ -45,9 +45,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     private func updateButton() {
         let icon = model.warning != nil ? "exclamationmark.triangle" : (shelf.visible ? "chevron.up" : "chevron.down")
-        status.button?.image = NSImage(systemSymbolName:icon,accessibilityDescription:"FoldBar")?
+        guard let button = status.button else { return }
+        let activity = model.activity
+        button.attributedTitle = activity.symbols
+        button.imagePosition = activity.active ? .imageRight : .imageOnly
+        status.length = activity.active ? NSStatusItem.variableLength : NSStatusItem.squareLength
+        button.setAccessibilityLabel(activity.active ? "FoldBar，" + activity.label : "FoldBar")
+        button.image = NSImage(systemSymbolName:icon,accessibilityDescription:"FoldBar")?
             .withSymbolConfiguration(.init(pointSize:13,weight:.bold))
-        status.button?.toolTip = "FoldBar · " + model.status + "\n点按展开或收起，右键打开设置"
+        button.toolTip = "FoldBar · " + model.status + "\n点按展开或收起，右键打开设置"
     }
     @objc(mouseEntered:) func mouseEntered(with event: NSEvent) {
         guard model.hover, model.requested, !shelf.visible else { return }
