@@ -10,7 +10,13 @@
   <img src="docs/FoldBar.png" width="264" alt="FoldBar 下拉栏实机截图，四个应用图标横向排列">
 </p>
 
-<p align="center">v1.1.6 · macOS 27 · SwiftUI + AppKit · 中文界面</p>
+<p align="center">macOS 27 · SwiftUI + AppKit · 中文界面</p>
+
+<p align="center">
+  <strong><a href="https://github.com/leafhao/FoldBar/releases/latest/download/FoldBar.dmg">下载最新版 FoldBar.dmg</a></strong>
+  · <a href="https://github.com/leafhao/FoldBar/releases">全部版本</a>
+  · <a href="https://github.com/leafhao/FoldBar/releases/latest/download/FoldBar.dmg.sha256">SHA-256</a>
+</p>
 
 FoldBar 常驻在 Mac 菜单栏。点击向下箭头，选中的应用会出现在箭头下方的浮动栏里。再点一次箭头就能收起。下拉栏每行最多放 12 个图标，空间不足时自动换行。
 
@@ -23,9 +29,27 @@ FoldBar 常驻在 Mac 菜单栏。点击向下箭头，选中的应用会出现�
 
 ## 构建与安装
 
-本仓库提供源码和构建脚本。已验证的构建环境为 Xcode 27.3、macOS 27.3 SDK 和 Apple Silicon。请安装完整的 Xcode，首次使用先打开 Xcode 完成组件安装。构建不需要下载 Swift 包。
+### 用 DMG 安装
 
-在有仓库访问权限的终端里运行以下命令。
+1. [下载 FoldBar.dmg](https://github.com/leafhao/FoldBar/releases/latest/download/FoldBar.dmg)。如果已安装，先按住 ⌥ 右键点菜单栏箭头，选择“退出 FoldBar”。
+2. 双击 DMG，把左侧的 FoldBar 拖入右侧的「应用程序」文件夹，再推出磁盘映像。
+3. 从「应用程序」启动 FoldBar，无需安装 Xcode 或 Python。更新会保留分组和偏好设置，部分应用控制权限可能需要重新确认。
+
+**系统要求**　请使用运行 macOS 27 的 Apple 芯片 Mac。DMG 中的程序同时包含 arm64 和 x86_64，最低系统版本为 27.0。[Apple 的 macOS 27 兼容机型](https://support.apple.com/en-us/127255)均使用 Apple 芯片。Intel Mac 和 macOS 26 缺少受支持的运行环境。
+
+**首次打开**　当前发行包使用临时签名，未经 Apple 公证。如果 macOS 提示无法验证开发者，请先核实下载来源和校验值，再按 [Apple 的指引](https://support.apple.com/zh-cn/102445)在「系统设置 → 隐私与安全性」中确认是否打开。校验失败时请勿运行。
+
+从[同一个 Release](https://github.com/leafhao/FoldBar/releases/latest) 下载 DMG 和对应的 `FoldBar.dmg.sha256` 后，可在下载目录检查文件完整性。
+
+```sh
+shasum -a 256 -c FoldBar.dmg.sha256
+```
+
+### 从源码构建
+
+已验证的构建环境为 Xcode 27.3、macOS 27.3 SDK 和 Apple Silicon。请安装完整的 Xcode，首次使用先打开 Xcode 完成组件安装。构建不需要下载 Swift 包。
+
+在终端运行以下命令。
 
 ```sh
 git clone https://github.com/leafhao/FoldBar.git
@@ -126,6 +150,18 @@ open -R .build/FoldBar.app
 
 ## 开发与验证
 
+### 打包与自动发布
+
+每次向 `main` 推送，[GitHub Actions](https://github.com/leafhao/FoldBar/actions/workflows/release.yml) 都会依次运行三组测试、编译两个架构、生成 DMG、只读挂载并检查架构、签名、版本和安装快捷方式。检查通过后发布 GitHub Release，再下载两份附件复核。打包依赖只在构建环境中安装。
+
+正式更新请同时递增 `Resources/Info.plist` 的版本号和构建号。每个版本首次发布使用 `v版本号`，同版本的新提交使用 `v版本号-build.提交短哈希`。重跑同一提交会校验已有附件，保留原文件。README 顶部的下载链接始终指向最新发布版。
+
+本地打包需要 Xcode 27.3 或兼容的更新版本、Python 3.11 以上版本和网络连接。以下命令仅构建和校验，在 `.build/release/` 生成 `FoldBar.dmg` 和 `FoldBar.dmg.sha256`。
+
+```sh
+./Scripts/package.sh
+```
+
 ### 源码结构
 
 | 路径 | 职责 |
@@ -139,7 +175,7 @@ open -R .build/FoldBar.app
 | [Sources/AccessGuide.swift](Sources/AccessGuide.swift) | 授权进度、系统设置跳转和单项重试 |
 | [Sources/MenuAccess.swift](Sources/MenuAccess.swift) | 检查单个 App 的控制权限，汇总尚未授权的目标并生成批量申请 |
 | [Sources/PopupTracker.swift](Sources/PopupTracker.swift) | 识别目标进程和辅助进程，读取多屏窗口信息 |
-| [Sources/DeviceSymbols.swift](Sources/DeviceSymbols.swift) | 在箭头旁显示设备使用状态 |
+| [Sources/DeviceSymbols.swift](Sources/DeviceSymbols.swift) | 通过箭头颜色显示设备使用状态 |
 | [Sources/LiveStatus.swift](Sources/LiveStatus.swift) | 读取本机电量、声音、Wi-Fi 开关和第三方按钮状态 |
 | [Vendor/HiddenBar](Vendor/HiddenBar) | 系统菜单栏接口桥接、摄像头与麦克风活动监测 |
 | [Scripts/Icon.swift](Scripts/Icon.swift) · [build.sh](build.sh) | 绘制应用图标、打包、签名与校验 |

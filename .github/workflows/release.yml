@@ -1,0 +1,45 @@
+name: Publish FoldBar DMG
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: foldbar-release
+  queue: max
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Select an Xcode with macOS SDK 27.3 or later
+        shell: bash
+        run: |
+          for app in /Applications/Xcode_27.3.app /Applications/Xcode.app /Applications/Xcode_*.app; do
+            [[ -d "$app" ]] || continue
+            export DEVELOPER_DIR="$app/Contents/Developer"
+            sdk=$(xcrun --sdk macosx --show-sdk-version) || continue
+            if awk -F. '$1 > 27 || ($1 == 27 && $2 >= 3) {exit 0} {exit 1}' <<< "$sdk"; then
+              echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+              xcodebuild -version
+              exit 0
+            fi
+          done
+          echo "::error::macOS SDK 27.3 or later is required"
+          exit 1
+      - name: Test, package and verify both architectures
+        run: ./Scripts/package.sh
+      - name: Publish and verify release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./Scripts/publish.sh
