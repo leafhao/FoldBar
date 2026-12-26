@@ -16,6 +16,20 @@ enum MenuReader {
         var p = CGPoint.zero
         return AXValueGetValue(v as! AXValue, .cgPoint, &p) ? p : nil
     }
+    private static func menuFrame(_ node: AXUIElement, on screen: CGRect) -> CGRect? {
+        guard let point = position(node), let data = read(node,kAXSizeAttribute),
+              CFGetTypeID(data) == AXValueGetTypeID() else { return nil }
+        var size = CGSize.zero
+        guard AXValueGetValue(data as! AXValue,.cgSize,&size) else { return nil }
+        let frame = CGRect(origin:point, size:size)
+        return Reveal.isMenuFrame(frame,on:screen) ? frame : nil
+    }
+    static func isPathRestricted(_ id: String) -> Bool {
+        let paths = NSRunningApplication.runningApplications(withBundleIdentifier:id).compactMap {
+            ($0.bundleURL ?? $0.executableURL)?.resolvingSymlinksInPath().standardizedFileURL.path
+        }
+        return Reveal.isPathRestricted(id:id,paths:paths)
+    }
     struct Snapshot {
         var bundles = Set<String>()
         var groups: [String: CGFloat] = [:]
@@ -90,6 +104,7 @@ struct Entry: Identifiable {
     let name: String
     let image: NSImage?
     var system: Bool { id.hasPrefix("system.") }
+    var outsideApplications = false
     static func catalog(known: Set<String>, selected: Set<String>) -> [Entry] {
         var rows: [String:Entry] = [:]
         let own = Bundle.main.bundleIdentifier
@@ -107,7 +122,9 @@ struct Entry: Identifiable {
             let label = helper && (app.localizedName ?? "").localizedCaseInsensitiveContains("helper")
                 ? host?.localizedName ?? app.localizedName : app.localizedName
             rows[id] = Entry(id: id, name: label ?? url.deletingPathExtension().lastPathComponent,
-                             image: label == host?.localizedName ? host?.icon ?? app.icon : app.icon)
+                             image: label == host?.localizedName ? host?.icon ?? app.icon : app.icon,
+                             outsideApplications: (known.contains(id) || selected.contains(id)) &&
+                                 MenuReader.isPathRestricted(id))
         }
         let symbols = [0:"battery.100percent",1:"wave.3.right",3:"display",4:"keyboard",5:"speaker.wave.2.fill",6:"wifi",7:"rectangle.on.rectangle"]
         for (n, title) in Policy.systemItems {
@@ -155,7 +172,7 @@ extension MenuReader {
         return nil
     }
 
-    enum Outcome { case missing, sent, uncertain }
+    enum Outcome { case notVisible, missing, manual, sent, uncertain }
     private static func perform(_ item: AXUIElement, context: Bool, ticket: PressTicket) -> Outcome {
         AXUIElementSetMessagingTimeout(item,0.22)
         var names: CFArray?
@@ -170,11 +187,15 @@ extension MenuReader {
         default: return .missing
         }
     }
-    private static func pressApplicationItem(_ id: String, context: Bool, ticket: PressTicket) -> Outcome {
-        if let node = remembered(id) { return perform(node,context:context,ticket:ticket) }
-        let items = statusItems(id)
-        guard items.count == 1, let item = items.first else { return .missing }
-        return perform(item,context:context,ticket:ticket)
+    // With per-app access we can only inspect a fresh AXExtrasMenuBar.
+    // Cached elements may still respond to AXPress after disappearing.
+    private static func pressApplicationItem(_ id: String, context: Bool, screen: CGRect,
+                                             ticket: PressTicket, manual: Bool) -> Outcome {
+        guard MenuAccess.allows(id) else { return .manual }
+        let items = statusItems(id).filter { menuFrame($0,on:screen) != nil }
+        guard !items.isEmpty else { return .notVisible }
+        guard !manual, items.count == 1 else { return .manual }
+        return perform(items[0],context:context,ticket:ticket)
     }
 
     // Only use pointer events for a visible, uniquely identified third-party
@@ -203,18 +224,21 @@ extension MenuReader {
         }
         return true
     }
-    static func pressVisible(_ id: String, context: Bool, screen: CGRect, ticket: PressTicket) -> Outcome {
-        guard ticket.valid, MenuAccess.allows(id) else { return .missing }
+    static func pressVisible(_ id: String, context: Bool, screen: CGRect, ticket: PressTicket,
+                             manual: Bool = false) -> Outcome {
+        guard ticket.valid else { return .missing }
+        let manual = manual || !MenuAccess.allows(id)
         guard MenuAccess.allows(MenuAccess.agent) else {
-            return pressApplicationItem(id,context:context,ticket:ticket)
+            return pressApplicationItem(id,context:context,screen:screen,ticket:ticket,manual:manual)
         }
         guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier:MenuAccess.agent).first?.processIdentifier else { return .missing }
         let root = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(root,0.15)
         var matches = [AXUIElement]()
+        var hosted = false
         for window in children(root) where read(window,kAXRoleAttribute) as? String == "AXWindow" {
             for group in children(window) {
-                guard let point = position(group), screen.contains(point) else { continue }
+                guard menuFrame(group,on:screen) != nil else { continue }
                 for node in children(group) {
                     var owner: pid_t = 0
                     guard AXUIElementGetPid(node, &owner) == .success else { continue }
@@ -225,13 +249,23 @@ extension MenuReader {
                                 matches.append(extra)
                             }
                         }
-                    } else if owner != pid, NSRunningApplication(processIdentifier:owner)?.bundleIdentifier == id,
-                              let role = read(node,kAXRoleAttribute) as? String, ["AXButton","AXMenuBarItem"].contains(role) {
-                        matches.append(node)
+                    } else if owner != pid, NSRunningApplication(processIdentifier:owner)?.bundleIdentifier == id {
+                        hosted = true
+                        if manual { return .manual }
+                        if let role = read(node,kAXRoleAttribute) as? String, ["AXButton","AXMenuBarItem"].contains(role) {
+                            matches.append(node)
+                        }
                     }
                 }
             }
         }
+        // A hosted app may appear as AXApplication on an inactive display.
+        // Never override the agent's negative result with stale app geometry.
+        if matches.isEmpty {
+            guard hosted else { return .notVisible }
+            return pressApplicationItem(id,context:context,screen:screen,ticket:ticket,manual:manual)
+        }
+        if manual { return .manual }
         if matches.count == 1, !id.hasPrefix("system.") { remember(matches[0],id:id) }
         for item in matches {
             let outcome = perform(item,context:context,ticket:ticket)
@@ -239,8 +273,7 @@ extension MenuReader {
         }
         if context, matches.count == 1, let node = matches.first,
            rightClick(node,app:id,screen:screen,ticket:ticket) { return .sent }
-        // A hosted status item can appear as AXApplication on an inactive display.
-        return pressApplicationItem(id,context:context,ticket:ticket)
+        return .missing
     }
 }
 

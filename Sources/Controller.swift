@@ -223,8 +223,8 @@ final class Controller: ObservableObject {
         cancelPress()
         let ticket = PressTicket()
         pendingPress = ticket
-        // Always put the real status item back before dispatching an action.
-        // An AX acknowledgement by itself does not make a hidden item visible.
+        // Only remove this item from the hidden set, even if macOS may
+        // ignore the allow-list for apps running outside /Applications.
         revealing = id
         onRevealReady = { [weak self] in
             guard let self, ticket.valid, self.revealing == id else { return }
@@ -241,12 +241,18 @@ final class Controller: ObservableObject {
     }
     private func interact(_ entry: Entry, context: Bool, screen: CGRect, ticket: PressTicket, manual: Bool) {
         let baseline = PopupTracker.snapshot()
-        func wait(_ manual: Bool) {
+        func wait(_ manual: Bool, missing: Bool = false) {
             guard ticket.valid else { return }
             if manual {
                 let verb = context ? "右键点击" : "点按"
                 let suffix = MenuAccess.allows(entry.id) ? "" : "，也可在设置中查看授权"
-                self.onHint?("请在顶部" + verb + " " + entry.name + suffix)
+                if self.folded && MenuReader.isPathRestricted(entry.id) {
+                    self.onHint?("若看不到 " + entry.name + "，请将它移到 /Applications 后重启")
+                } else if missing {
+                    self.onHint?("未在当前屏幕找到 " + entry.name + "，可检查菜单栏溢出区")
+                } else {
+                    self.onHint?("请在顶部" + verb + " " + entry.name + suffix)
+                }
             }
             self.waitForMenu(entry.id,before:baseline,manual:manual)
         }
@@ -254,17 +260,32 @@ final class Controller: ObservableObject {
             DispatchQueue.main.asyncAfter(deadline:.now() + (remaining == 8 ? 0.18 : 0.10)) {
                 guard ticket.valid else { return }
                 self.reader.async {
-                    let result = MenuReader.pressVisible(entry.id,context:context,screen:screen,ticket:ticket)
+                    let result = MenuReader.pressVisible(entry.id,context:context,screen:screen,ticket:ticket,manual:manual)
                     DispatchQueue.main.async {
                         guard ticket.valid else { return }
-                        if result != .missing { wait(false) }
-                        else if remaining > 0 { attempt(remaining-1) }
-                        else { wait(true) }
+                        switch result {
+                        case .sent, .uncertain:
+                            wait(false)
+                        case .manual:
+                            wait(true)
+                        case .missing, .notVisible:
+                            if remaining > 0 {
+                                attempt(remaining-1)
+                            } else {
+                                wait(true,missing:result == .notVisible)
+                            }
+                        }
                     }
                 }
             }
         }
-        if manual { wait(true) } else { attempt(8) }
+        // Bound the wait even if a target hangs during an AX query.
+        let timeout = DispatchWorkItem { [weak self] in
+            guard ticket.valid, let self, self.rehide == nil else { return }
+            self.collapse()
+        }
+        DispatchQueue.main.asyncAfter(deadline:.now()+5,execute:timeout)
+        attempt(8)
     }
     private func waitForMenu(_ id: String, before: [PopupWindow], manual: Bool) {
         var session = PopupSession(before:before,now:ProcessInfo.processInfo.systemUptime,manual:manual)
@@ -281,7 +302,7 @@ final class Controller: ObservableObject {
     }
     private func apply() {
         guard requested else { return }
-        guard let plan = Policy.makePlan(selection:selected.subtracting(revealing.map { [$0] } ?? []),running:running,own:own) else {
+        guard let plan = Policy.makePlan(selection:selected,running:running,own:own,revealing:revealing) else {
             lease.reset()
             folded = false
             didApplyVisibility()
@@ -296,7 +317,15 @@ final class Controller: ObservableObject {
             HBNativeVisibilityActivate(plan.system.map { NSNumber(value:$0) }, plan.applications,callback)
         }) { [weak self] error in
             guard let self else { return }
-            if let error { self.fail("系统未允许折叠，已恢复显示。\(error)"); return }
+            if let error {
+                if self.revealing != nil {
+                    self.collapse()
+                    self.onHint?("未能单独显示该图标，已取消本次展开")
+                    return
+                }
+                self.fail("系统未允许折叠，已恢复显示。\(error)")
+                return
+            }
             self.folded = true
             self.didApplyVisibility()
         }

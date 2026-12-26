@@ -34,7 +34,11 @@ request(b); request(a)
 callbacks[4](13,nil); callbacks[3](14,nil)
 precondition(dropped.last == 14 && lease.target == a && lease.isApplied)
 request(b); callbacks[5](nil,NSError(domain:"test",code:2))
-precondition(!lease.isApplied && lease.target == nil && results.last! == "test 2" && dropped.last == 13)
+precondition(lease.isApplied && lease.target == a && results.last! == "test 2" && !dropped.contains(13))
+lease.reset()
+precondition(!lease.isApplied && lease.target == nil && dropped.last == 13)
+request(a); callbacks.last!(nil,nil)
+precondition(!lease.isApplied && lease.target == nil)
 print("PASS: protected items, selective reveal, replacement, cancellation, stale callbacks and recovery")
 
 // Starting a meeting must leave the current visibility lease untouched.
@@ -85,6 +89,38 @@ for key in foldedApps {
     precondition(visible.system.contains(6) == (key == "system.6"))
 }
 precondition(plan(Set(["music"]).subtracting(["music"])) == nil)
+// Only the running bundle location counts. A similarly named folder and
+// nested helpers in the user's Library are not system Applications.
+for path in ["/Users/me/Applications/Tool.app", "/Applications Backup/Tool.app",
+             "/Users/me/Library/Application Support/Tool/Menu.app", "/Volumes/Disk/Tool.app"] {
+    precondition(Reveal.isPathRestricted(id:"tool",paths:[path]))
+}
+precondition(!Reveal.isPathRestricted(id:"tool",paths:["/Applications/Tools/A.app/Contents/Helpers/B.app"]))
+precondition(!Reveal.isPathRestricted(id:"system.6",paths:["/tmp/App"]))
+precondition(!Reveal.isPathRestricted(id:"com.apple.Spotlight",paths:["/System/Library/CoreServices/Spotlight.app"]))
+precondition(!Reveal.isPathRestricted(id:"tool",paths:[]))
+precondition(Reveal.isPathRestricted(id:"tool",paths:["/Applications/A.app","/Users/me/Applications/A.app"]))
+// Location is diagnostic only. A click can never remove a second
+// app or a selected system item from the hidden set.
+for id in foldedApps {
+    for current in [running, running.union(["newApp"])] {
+        let shown = Policy.makePlan(selection:foldedApps,running:current,own:"self",revealing:id)
+        let expected = Policy.makePlan(selection:foldedApps.subtracting([id]),running:current,own:"self")
+        precondition(shown != nil && shown == expected)
+    }
+}
+let pair: Set<String> = ["tool","vpn"]
+let single = Policy.makePlan(selection:pair,running:pair,own:"self",revealing:"tool")!
+precondition(single.applications.contains("tool") && !single.applications.contains("vpn"))
+precondition(Policy.makePlan(selection:pair,running:pair,own:"self",revealing:"unknown") ==
+             Policy.makePlan(selection:pair,running:pair,own:"self"))
+let secondary = CGRect(x:1700,y:-42,width:32,height:24)
+precondition(Reveal.isMenuFrame(secondary,on:displays[1]))
+precondition(!Reveal.isMenuFrame(secondary,on:displays[0]))
+precondition(!Reveal.isMenuFrame(.zero,on:displays[0]))
+precondition(!Reveal.isMenuFrame(CGRect(x:400,y:100,width:20,height:20),on:displays[0]))
+precondition(!Reveal.isMenuFrame(CGRect(x:-500,y:0,width:20,height:20),on:displays[0]))
+print("PASS: external apps, selective reveal across workspace changes, restore, display bounds")
 var noMenu = PopupSession(before:[],now:5,manual:false)
 precondition(!noMenu.shouldHide([],owners:[],displays:displays,now:10.9,pressed:false))
 precondition(noMenu.shouldHide([],owners:[],displays:displays,now:11,pressed:false))

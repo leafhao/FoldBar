@@ -6,6 +6,19 @@ struct Plan: Equatable {
     let system: [Int]
 }
 
+enum Reveal {
+    static func isPathRestricted(id: String, paths: [String]) -> Bool {
+        guard !id.hasPrefix("system."), !id.hasPrefix("com.apple.") else { return false }
+        return paths.contains { !$0.hasPrefix("/Applications/") && !$0.hasPrefix("/System/Applications/") }
+    }
+
+    static func isMenuFrame(_ frame: CGRect, on screen: CGRect) -> Bool {
+        guard frame.width >= 4, frame.height > 4, frame.height <= 55 else { return false }
+        let center = CGPoint(x:frame.midX, y:frame.midY)
+        return screen.contains(center) && center.y - screen.minY < 50
+    }
+}
+
 enum Policy {
     static let systemItems = [0:"电池", 1:"蓝牙", 3:"显示器", 4:"输入法", 5:"声音", 6:"Wi-Fi", 7:"屏幕镜像"]
     static let protected: Set<String> = ["com.apple.MenuBarAgent", "com.apple.controlcenter", "com.apple.systemuiserver"]
@@ -14,7 +27,8 @@ enum Policy {
             !$0.isEmpty && !$0.hasPrefix("system.") && installed($0)
         }
     }
-    static func makePlan(selection: Set<String>, running: Set<String>, own: String) -> Plan? {
+    static func makePlan(selection: Set<String>, running: Set<String>, own: String, revealing: String? = nil) -> Plan? {
+        let selection = selection.subtracting(revealing.map { [$0] } ?? [])
         let apps = selection.intersection(running).subtracting(protected).subtracting([own])
         let system = Set(systemItems.keys.filter { selection.contains("system.\($0)") })
         guard !apps.isEmpty || !system.isEmpty else { return nil }
@@ -27,6 +41,7 @@ enum Policy {
 final class Lease<Handle> {
     private var generation = 0
     private var active: Handle?
+    private var appliedPlan: Plan?
     private(set) var target: Plan?
     private(set) var isApplied = false
     private let release: (Handle) -> Void
@@ -34,6 +49,7 @@ final class Lease<Handle> {
     func reset() {
         generation += 1
         target = nil
+        appliedPlan = nil
         isApplied = false
         if let active { release(active) }
         active = nil
@@ -52,12 +68,16 @@ final class Lease<Handle> {
             }
             generation += 1
             guard let handle else {
-                reset()
+                // The previous assertion still hides the other icons. A failed
+                // replacement (including a timeout) must not invalidate it.
+                target = appliedPlan
+                isApplied = active != nil
                 finished(error.map { "\(($0 as NSError).domain) \(($0 as NSError).code)" } ?? "请求超时")
                 return
             }
             let previous = active
             active = handle
+            appliedPlan = plan
             if let previous { release(previous) }
             isApplied = true
             finished(nil)

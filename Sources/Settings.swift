@@ -121,6 +121,10 @@ struct SettingsView: View {
                 AppGlyph(entry:item,side:25)
                 Text(item.name).lineLimit(1)
                 Spacer()
+                if item.outsideApplications {
+                    Text("位置受限").font(.caption).foregroundStyle(.secondary)
+                        .help("此应用在 /Applications 之外运行，折叠时可能被系统隐藏。建议移到 /Applications 后重启该应用。")
+                }
                 if picked && model.access.targets.contains(item.id) {
                     Text(model.access.allowed.contains(item.id) ? "已授权" : "手动")
                         .font(.caption).foregroundStyle(.secondary)
