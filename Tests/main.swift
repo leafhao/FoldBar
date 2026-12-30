@@ -12,6 +12,26 @@ let b = plan(["music","system.6"])!
 precondition(a.applications.contains("self") && !a.applications.contains("chat"))
 precondition(b.applications.contains("chat") && !b.applications.contains("music"))
 precondition(b.system == [0,1,2,3,4,5,7,8])
+
+let host = "example.voice"
+let agent = host + ".menu-bar"
+let menuOwners = MenuBarOwners([(host,agent), (host,agent), ("chat","chat.renderer"),
+                            ("music","another.menu-bar"), ("com.apple.test","com.apple.test.menubar")])
+let saved: Set<String> = [host,"chat"]
+let targets = menuOwners.targets(saved)
+precondition(targets == [agent,"chat"] && menuOwners.isOwner(agent))
+precondition(menuOwners.targets(saved.union([agent])) == targets && menuOwners.preferences(targets) == saved)
+precondition(menuOwners.target("music") == "music" && menuOwners.target("com.apple.test") == "com.apple.test")
+precondition(MenuBarOwners([(host,host+".menubar")]).target(host) == host+".menubar")
+precondition(MenuBarOwners([(host,agent),(host,host+".menubar")]).target(host) == host)
+precondition(MenuBarOwners().targets(menuOwners.preferences(targets)) == saved)
+let active = running.union([host,agent,"chat.renderer"])
+let hidden = Policy.makePlan(selection:targets,running:active,own:"self")!
+let showing = Policy.makePlan(selection:targets,running:active,own:"self",revealing:agent)!
+precondition(!hidden.applications.contains(agent) && hidden.applications.contains("chat.renderer"))
+precondition(Set(showing.applications) == Set(hidden.applications).union([agent]) && !showing.applications.contains("chat"))
+precondition(Policy.accessTargets(targets,own:"self",installed:{ _ in true }) == [agent,"chat"])
+print("PASS: embedded menu ownership, saved selections, scoped access and isolated reveal")
 var dropped = [Int]()
 let lease = Lease<Int> { dropped.append($0) }
 var callbacks = [(Int?,Error?) -> Void]()

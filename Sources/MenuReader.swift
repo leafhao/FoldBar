@@ -99,30 +99,50 @@ enum MenuReader {
     }
 }
 
+extension MenuBarOwners {
+    static func running() -> Self {
+        Self(NSWorkspace.shared.runningApplications.compactMap { app in
+            guard let id = app.bundleIdentifier, id.hasSuffix(".menu-bar") || id.hasSuffix(".menubar"),
+                  let url = app.bundleURL, let root = enclosingApp(url),
+                  let host = Bundle(url:root)?.bundleIdentifier,
+                  Bundle(url:url)?.object(forInfoDictionaryKey:"LSUIElement") as? Bool == true else { return nil }
+            return (host,id)
+        })
+    }
+}
+
+private func enclosingApp(_ url: URL) -> URL? {
+    let path = url.path
+    guard let marker = path.range(of:".app/Contents/") else { return nil }
+    return URL(fileURLWithPath:String(path[..<marker.lowerBound]) + ".app")
+}
+
 struct Entry: Identifiable {
     let id: String
     let name: String
     let image: NSImage?
     var system: Bool { id.hasPrefix("system.") }
     var outsideApplications = false
-    static func catalog(known: Set<String>, selected: Set<String>) -> [Entry] {
+    static func catalog(known: Set<String>, selected: Set<String>, owners: MenuBarOwners) -> [Entry] {
         var rows: [String:Entry] = [:]
         let own = Bundle.main.bundleIdentifier
         for app in NSWorkspace.shared.runningApplications {
             guard let id = app.bundleIdentifier, let url = app.bundleURL, id != own,
-                  !Policy.protected.contains(id), rows[id] == nil else { continue }
-            let helper = url.path.contains(".app/Contents/")
-            if !known.contains(id) && !selected.contains(id) {
-                guard !id.hasPrefix("com.apple."), !helper, url.pathExtension == "app",
+                  !Policy.protected.contains(id), rows[id] == nil, owners.target(id) == id else { continue }
+            let root = enclosingApp(url)
+            let dedicated = owners.isOwner(id)
+            if !known.contains(id) && !selected.contains(id) && !dedicated {
+                guard !id.hasPrefix("com.apple."), root == nil, url.pathExtension == "app",
                       app.activationPolicy != .prohibited else { continue }
             }
-            let root = URL(fileURLWithPath: url.path.components(separatedBy: ".app/")[0] + (helper ? ".app" : ""))
-            let parent = helper ? Bundle(url:root)?.bundleIdentifier : nil
+            let parent = root.flatMap { Bundle(url:$0)?.bundleIdentifier }
             let host = parent.flatMap { NSRunningApplication.runningApplications(withBundleIdentifier:$0).first }
-            let label = helper && (app.localizedName ?? "").localizedCaseInsensitiveContains("helper")
+            let label = root != nil && (app.localizedName ?? "").localizedCaseInsensitiveContains("helper")
                 ? host?.localizedName ?? app.localizedName : app.localizedName
+            let icon = dedicated ? host?.icon ?? root.map { NSWorkspace.shared.icon(forFile:$0.path) }
+                : (label == host?.localizedName ? host?.icon : nil)
             rows[id] = Entry(id: id, name: label ?? url.deletingPathExtension().lastPathComponent,
-                             image: label == host?.localizedName ? host?.icon ?? app.icon : app.icon,
+                             image: icon ?? app.icon,
                              outsideApplications: (known.contains(id) || selected.contains(id)) &&
                                  MenuReader.isPathRestricted(id))
         }
@@ -131,7 +151,7 @@ struct Entry: Identifiable {
             let key = "system.\(n)"
             rows[key] = Entry(id:key, name:title, image:NSImage(systemSymbolName:symbols[n]!, accessibilityDescription:title))
         }
-        for id in selected.union(known) where rows[id] == nil && id != own && !Policy.protected.contains(id) {
+        for id in owners.targets(selected.union(known)) where rows[id] == nil && id != own && !Policy.protected.contains(id) {
             let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier:id)
             guard selected.contains(id) || url != nil else { continue }
             rows[id] = Entry(id:id, name:url?.deletingPathExtension().lastPathComponent ?? id,

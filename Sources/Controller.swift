@@ -13,6 +13,7 @@ final class Controller: ObservableObject {
     private var rehide: Timer?
     private var change: DispatchWorkItem?
     private var observedApps: NSKeyValueObservation?
+    private var owners = MenuBarOwners()
     private var generation = 0
     private var pendingPress: PressTicket?
     private var onRevealReady: (() -> Void)?
@@ -89,14 +90,38 @@ final class Controller: ObservableObject {
         change?.cancel()
         let task = DispatchWorkItem { [weak self] in
             guard let self else { return }
+            let changed = self.updateOwners()
             self.apply()
-            if NSApp.isActive { self.refresh() }
+            if NSApp.isActive || changed { self.refreshLists() }
         }
         change = task
         DispatchQueue.main.asyncAfter(deadline: .now()+0.45, execute:task)
     }
-    private func catalog() { entries = Entry.catalog(known:known,selected:selected) }
+    // An embedded menu app can start after its host or restart independently.
+    // Rebind both the shelf and policy even when the settings window is closed.
+    @discardableResult
+    private func updateOwners() -> Bool {
+        let next = MenuBarOwners.running()
+        guard next != owners else { return false }
+        let rebound = next.targets(owners.preferences(selected))
+        known = next.targets(owners.preferences(known))
+        owners = next
+        if selected != rebound {
+            generation += 1
+            if let revealing, !rebound.contains(revealing) {
+                cancelPress()
+                self.revealing = nil
+            }
+            selected = rebound
+        }
+        return true
+    }
+    private func catalog() { entries = Entry.catalog(known:known,selected:selected,owners:owners) }
     func refresh(group: Bool = false) {
+        if updateOwners() { apply() }
+        refreshLists(group:group)
+    }
+    private func refreshLists(group: Bool = false) {
         refreshAccess()
         login = SMAppService.mainApp.status == .enabled
         catalog()
@@ -107,8 +132,8 @@ final class Controller: ObservableObject {
             let data = MenuReader.snapshot(remembering:remembered)
             DispatchQueue.main.async { [weak self] in
                 guard let self, !self.requested, self.generation == version else { return }
-                self.known.formUnion(data.bundles.subtracting([self.own]).subtracting(Policy.protected))
-                self.prefs.set(self.known.sorted(), forKey:"known")
+                self.known.formUnion(self.owners.targets(data.bundles.subtracting([self.own]).subtracting(Policy.protected)))
+                self.prefs.set(self.owners.preferences(self.known).sorted(), forKey:"known")
                 self.catalog()
                 if group {
                     guard let edge = data.groups[self.own] else {
@@ -116,7 +141,7 @@ final class Controller: ObservableObject {
                         return
                     }
                     let left = Set(data.groups.filter { $0.value < edge }.keys).subtracting(Policy.protected)
-                    self.setSelection(self.selected.subtracting(data.groups.keys).union(left))
+                    self.setSelection(self.selected.subtracting(self.owners.targets(Set(data.groups.keys))).union(left))
                     self.info = "已按位置选中左侧的 \(left.count) 个应用。系统项目需单独勾选。"
                 }
             }
@@ -157,11 +182,12 @@ final class Controller: ObservableObject {
             revealing = nil
             cancelPress()
         }
-        let added = !list.isSubset(of:selected)
+        let targets = owners.targets(list).subtracting(Policy.protected).subtracting([own])
+        let added = !targets.isSubset(of:selected)
         info = nil
-        selected = list.subtracting(Policy.protected).subtracting([own])
+        selected = targets
         access = MenuAccess.inspect(selected)
-        prefs.set(selected.sorted(),forKey:"selection")
+        prefs.set(owners.preferences(selected).sorted(),forKey:"selection")
         if selected.isEmpty { expand() }
         else if requested {
             generation += 1

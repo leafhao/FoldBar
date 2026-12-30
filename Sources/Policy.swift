@@ -6,6 +6,30 @@ struct Plan: Equatable {
     let system: [Int]
 }
 
+// Save the app the user chose, but address its dedicated menu extra by
+// the bundle ID that actually owns the button. Never match a whole prefix.
+struct MenuBarOwners: Equatable {
+    private var byHost: [String:String] = [:]
+    private var byOwner: [String:String] = [:]
+
+    init(_ candidates: [(host:String, agent:String)] = []) {
+        var matches: [String:Set<String>] = [:]
+        for (host,agent) in candidates where !host.isEmpty && !host.hasPrefix("com.apple.") {
+            guard agent == host + ".menu-bar" || agent == host + ".menubar" else { continue }
+            matches[host,default:[]].insert(agent)
+        }
+        for (host,agents) in matches where agents.count == 1 {
+            guard let agent = agents.first else { continue }
+            byHost[host] = agent
+            byOwner[agent] = host
+        }
+    }
+    func target(_ id: String) -> String { byHost[id] ?? id }
+    func isOwner(_ id: String) -> Bool { byOwner[id] != nil }
+    func targets(_ ids: Set<String>) -> Set<String> { Set(ids.map(target)) }
+    func preferences(_ ids: Set<String>) -> Set<String> { Set(ids.map { byOwner[$0] ?? $0 }) }
+}
+
 enum Reveal {
     static func isPathRestricted(id: String, paths: [String]) -> Bool {
         guard !id.hasPrefix("system."), !id.hasPrefix("com.apple.") else { return false }
